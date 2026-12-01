@@ -1,109 +1,89 @@
-from flask import Flask, jsonify, request
-from werkzeug.exceptions import HTTPException
+class Kendaraan:
+    """Class induk untuk semua kendaraan."""
 
-from models import Rental
+    jenis = "kendaraan"
+    biaya_tambahan = 0
 
-app = Flask(__name__)
-rental = Rental()
-rental.tambah("motor", "Honda Beat", 75000)
-rental.tambah("mobil", "Toyota Avanza", 350000)
+    def __init__(self, id_kendaraan, nama, tarif):
+        self.id_kendaraan = id_kendaraan
+        self.nama = nama
+        self.tarif = tarif  # tarif per hari
+        self._penyewa = None  # encapsulation: hanya diubah lewat method
 
+    @property
+    def tersedia(self):
+        return self._penyewa is None
 
-def baca_json():
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        raise TypeError("Body harus berupa objek JSON")
-    return data
+    def sewa(self, penyewa):
+        if not self.tersedia:
+            raise ValueError("Kendaraan sedang disewa")
+        self._penyewa = penyewa
 
+    def kembalikan(self, hari):
+        if self.tersedia:
+            raise ValueError("Kendaraan tidak sedang disewa")
+        total = self.hitung_biaya(hari)
+        self._penyewa = None
+        return total
 
-def wajib_teks(data, field):
-    nilai = data.get(field)
-    if not isinstance(nilai, str) or not nilai.strip():
-        raise TypeError(f"Field '{field}' wajib diisi dengan teks")
-    return nilai.strip()
+    def hitung_biaya(self, hari):
+        return self.tarif * hari + self.biaya_tambahan
 
-
-def wajib_angka(data, field):
-    nilai = data.get(field)
-    # type() dipakai agar true/false tidak dianggap angka
-    if type(nilai) is not int or nilai <= 0:
-        raise TypeError(f"Field '{field}' harus bilangan bulat lebih dari 0")
-    return nilai
-
-
-def error(pesan, status):
-    return jsonify({"error": pesan, "status": status}), status
-
-
-@app.get("/kendaraan")
-def daftar():
-    hanya_tersedia = request.args.get("tersedia") == "true"
-    return jsonify([k.to_dict() for k in rental.semua(hanya_tersedia)])
-
-
-@app.get("/kendaraan/<int:id_kendaraan>")
-def detail(id_kendaraan):
-    return jsonify(rental.cari(id_kendaraan).to_dict())
+    def to_dict(self):
+        return {
+            "id": self.id_kendaraan,
+            "jenis": self.jenis,
+            "nama": self.nama,
+            "tarif": self.tarif,
+            "tersedia": self.tersedia,
+            "penyewa": self._penyewa,
+        }
 
 
-@app.post("/kendaraan")
-def tambah():
-    data = baca_json()
-    jenis = wajib_teks(data, "jenis").lower()
-    if jenis not in Rental.JENIS:
-        raise TypeError("Field 'jenis' harus 'motor' atau 'mobil'")
-    nama = wajib_teks(data, "nama")
-    tarif = wajib_angka(data, "tarif")
-    return jsonify(rental.tambah(jenis, nama, tarif).to_dict()), 201
+class Motor(Kendaraan):  # inheritance
+    jenis = "motor"
 
 
-@app.put("/kendaraan/<int:id_kendaraan>/sewa")
-def sewa(id_kendaraan):
-    kendaraan = rental.cari(id_kendaraan)
-    kendaraan.sewa(wajib_teks(baca_json(), "penyewa"))
-    return jsonify(kendaraan.to_dict())
+class Mobil(Kendaraan):  # inheritance
+    jenis = "mobil"
+    biaya_tambahan = 50000  # biaya kebersihan
+
+    def hitung_biaya(self, hari):  # polymorphism (method overriding)
+        total = super().hitung_biaya(hari)
+        if hari >= 7:
+            total -= total // 10  # diskon 10%
+        return total
 
 
-@app.put("/kendaraan/<int:id_kendaraan>/kembali")
-def kembali(id_kendaraan):
-    kendaraan = rental.cari(id_kendaraan)
-    hari = wajib_angka(baca_json(), "hari")
-    total = kendaraan.kembalikan(hari)
-    return jsonify({"nama": kendaraan.nama, "hari": hari, "total_biaya": total})
+class Rental:
+    """Mengelola data sementara dengan dictionary {id: kendaraan}."""
 
+    JENIS = {"motor": Motor, "mobil": Mobil}
 
-@app.delete("/kendaraan/<int:id_kendaraan>")
-def hapus(id_kendaraan):
-    rental.hapus(id_kendaraan)
-    return jsonify({"pesan": "Kendaraan dihapus"})
+    def __init__(self):
+        self._data = {}
+        self._id_berikutnya = 1
 
+    def tambah(self, jenis, nama, tarif):
+        kendaraan = self.JENIS[jenis](self._id_berikutnya, nama, tarif)
+        self._data[kendaraan.id_kendaraan] = kendaraan
+        self._id_berikutnya += 1
+        return kendaraan
 
-# Error handling terpusat (mekanisme sejenis try-catch)
-@app.errorhandler(TypeError)
-def input_salah(e):
-    return error(str(e), 400)
+    def semua(self, hanya_tersedia=False):
+        hasil = []  # list
+        for kendaraan in self._data.values():
+            if hanya_tersedia and not kendaraan.tersedia:
+                continue
+            hasil.append(kendaraan)
+        return hasil
 
+    def cari(self, id_kendaraan):
+        if id_kendaraan not in self._data:
+            raise KeyError("Kendaraan tidak ditemukan")
+        return self._data[id_kendaraan]
 
-@app.errorhandler(KeyError)
-def tidak_ditemukan(e):
-    return error(e.args[0], 404)
-
-
-@app.errorhandler(ValueError)
-def status_bentrok(e):
-    return error(str(e), 409)
-
-
-@app.errorhandler(HTTPException)
-def error_http(e):
-    return error(e.description, e.code)
-
-
-@app.errorhandler(Exception)
-def error_server(e):
-    app.logger.exception(e)
-    return error("Terjadi kesalahan pada server", 500)
-
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000)
+    def hapus(self, id_kendaraan):
+        if not self.cari(id_kendaraan).tersedia:
+            raise ValueError("Kendaraan yang sedang disewa tidak bisa dihapus")
+        del self._data[id_kendaraan]
